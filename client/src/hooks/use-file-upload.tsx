@@ -19,14 +19,17 @@ export default function useFileUpload() {
   const validateFile = (file: File): boolean => {
     const allowedTypes = [
       "application/pdf",
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "application/msword"
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     ];
     
-    if (!allowedTypes.includes(file.type)) {
+    const name = file.name?.toLowerCase() || "";
+    const extAllowed = name.endsWith(".pdf") || name.endsWith(".docx");
+    const typeAllowed = allowedTypes.includes(file.type);
+    
+    if (!(typeAllowed || extAllowed)) {
       toast({
         title: "Invalid File Type",
-        description: "Only PDF and Word documents are allowed.",
+        description: "Only PDF and DOCX files are allowed. Please convert .doc to .docx.",
         variant: "destructive",
       });
       return false;
@@ -91,19 +94,29 @@ export default function useFileUpload() {
     setIsUploading(true);
     
     try {
+      console.log("Uploading files:", files);
       const formData = new FormData();
       files.forEach((file) => {
+        console.log("Adding file to FormData:", file.name, file.type, file.size);
         formData.append("documents", file);
       });
 
-      const response = await fetch("/api/upload", {
+      const apiUrl = `${window.location.origin}/api/upload`;
+      console.log("Sending request to /api/upload", apiUrl);
+      const response = await fetch(apiUrl, {
         method: "POST",
         body: formData,
       });
 
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || "Upload failed");
+        let message = "Upload failed";
+        try {
+          const errorData = await response.json();
+          message = errorData.message || message;
+        } catch {
+          // ignore parse error
+        }
+        throw new Error(message);
       }
 
       const result = await response.json();

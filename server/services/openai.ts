@@ -1,9 +1,8 @@
-import OpenAI from "openai";
+import { GoogleGenerativeAI } from "@google/generative-ai";
 
-// the newest OpenAI model is "gpt-4o" which was released May 13, 2024. do not change this unless explicitly requested by the user
-const openai = new OpenAI({ 
-  apiKey: process.env.OPENAI_API_KEY || process.env.OPENAI_API_KEY_ENV_VAR || "default_key"
-});
+// Initialize Google Gemini AI
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "AIzaSyBlt6aXEkizY6plWfGre8agQZfBcjFuDhE");
+const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
 
 export interface EducationalResponse {
   answer: string;
@@ -45,30 +44,44 @@ Question: ${question}`;
   "followUpQuestions": ["Follow-up question 1", "Follow-up question 2"]
 }`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [
-        {
-          role: "system",
-          content: "You are an expert educational AI assistant that provides clear, accurate, and age-appropriate educational content."
-        },
-        {
-          role: "user",
-          content: prompt
-        }
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.7,
-    });
-
-    const result = JSON.parse(response.choices[0].message.content || "{}");
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = response.text();
+    
+    console.log("Raw Gemini response for answer:", text);
+    
+    // Remove markdown code blocks if present
+    let cleanText = text.trim();
+    if (cleanText.startsWith('```json')) {
+      cleanText = cleanText.replace(/^```json\n/, '').replace(/\n```$/, '');
+    } else if (cleanText.startsWith('```')) {
+      cleanText = cleanText.replace(/^```\n/, '').replace(/\n```$/, '');
+    }
+    
+    console.log("Cleaned text for answer:", cleanText);
+    
+    // Try to parse as JSON, if it fails, create a structured response
+    let parsedResult;
+    try {
+      parsedResult = JSON.parse(cleanText);
+    } catch (error) {
+      console.error("JSON parsing error for answer:", error);
+      // If JSON parsing fails, create a structured response from the text
+      parsedResult = {
+        answer: cleanText,
+        subject: subject,
+        gradeLevel: gradeLevel,
+        keyPoints: [],
+        followUpQuestions: []
+      };
+    }
     
     return {
-      answer: result.answer || "I'm sorry, I couldn't generate an appropriate answer for your question.",
-      subject: result.subject || subject,
-      gradeLevel: result.gradeLevel || gradeLevel,
-      keyPoints: result.keyPoints || [],
-      followUpQuestions: result.followUpQuestions || []
+      answer: parsedResult.answer || "I'm sorry, I couldn't generate an appropriate answer for your question.",
+      subject: parsedResult.subject || subject,
+      gradeLevel: parsedResult.gradeLevel || gradeLevel,
+      keyPoints: parsedResult.keyPoints || [],
+      followUpQuestions: parsedResult.followUpQuestions || []
     };
   } catch (error) {
     console.error("OpenAI API error:", error);
@@ -87,7 +100,9 @@ Document Text: ${documentText}
 
 Analysis Type: ${analysisType}
 
-Provide your response in JSON format based on the analysis type:`;
+CRITICAL: Respond with ONLY raw JSON. Do NOT use markdown code blocks, do NOT include explanations, do NOT add any formatting. Just the JSON object.
+
+For ${analysisType}, provide your response in this exact JSON format:`;
 
     if (analysisType === "summary") {
       prompt += `
@@ -100,8 +115,8 @@ Provide your response in JSON format based on the analysis type:`;
       prompt += `
 {
   "questions": [
-    {"question": "Question text", "type": "multiple-choice", "difficulty": "easy|medium|hard"},
-    {"question": "Question text", "type": "short-answer", "difficulty": "easy|medium|hard"}
+    {"question": "Question text", "type": "multiple-choice", "difficulty": "easy"},
+    {"question": "Question text", "type": "short-answer", "difficulty": "medium"}
   ]
 }`;
     } else if (analysisType === "key_concepts") {
@@ -113,23 +128,30 @@ Provide your response in JSON format based on the analysis type:`;
 }`;
     }
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [
-        {
-          role: "system",
-          content: "You are an expert educational content analyzer that extracts meaningful insights from educational materials."
-        },
-        {
-          role: "user",
-          content: prompt
-        }
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.3,
-    });
-
-    return JSON.parse(response.choices[0].message.content || "{}");
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = response.text();
+    
+    console.log("Gemini response for analysis:", text);
+    
+    try {
+      // Remove markdown code blocks if present
+      let cleanText = text.trim();
+      if (cleanText.startsWith('```json')) {
+        cleanText = cleanText.replace(/^```json\n/, '').replace(/\n```$/, '');
+      } else if (cleanText.startsWith('```')) {
+        cleanText = cleanText.replace(/^```\n/, '').replace(/\n```$/, '');
+      }
+      
+      return JSON.parse(cleanText);
+    } catch (error) {
+      console.error("JSON parsing error:", error);
+      console.error("Raw response:", text);
+      return { 
+        error: "Failed to parse response as JSON",
+        rawResponse: text.substring(0, 200) + "..."
+      };
+    }
   } catch (error) {
     console.error("Document analysis error:", error);
     throw new Error("Failed to analyze document: " + (error as Error).message);
@@ -167,25 +189,80 @@ Provide evaluation criteria in JSON format:
   "gradingRubric": "Detailed grading instructions"
 }`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [
-        {
-          role: "system",
-          content: "You are an expert educational evaluator that creates fair and comprehensive evaluation criteria."
-        },
-        {
-          role: "user",
-          content: prompt
-        }
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.2,
-    });
-
-    return JSON.parse(response.choices[0].message.content || "{}");
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = response.text();
+    
+    try {
+      return JSON.parse(text);
+    } catch (error) {
+      return { error: "Failed to parse response as JSON" };
+    }
   } catch (error) {
     console.error("Answer evaluation error:", error);
     throw new Error("Failed to evaluate answers: " + (error as Error).message);
+  }
+}
+
+export interface GeneratedQuiz {
+  questions: Array<{
+    id: string;
+    question: string;
+    options: string[];
+    correctIndex: number;
+    difficulty: "easy" | "medium" | "hard";
+    explanation?: string;
+  }>;
+}
+
+export async function generateQuizFromContent(
+  sourceText: string,
+  numQuestions: number = 5,
+  difficulty: "easy" | "medium" | "hard" = "medium"
+): Promise<GeneratedQuiz> {
+  try {
+    const prompt = `You are an educational content generator. Create a multiple-choice quiz from the following material.
+
+Material:
+${sourceText}
+
+Number of Questions: ${numQuestions}
+Difficulty: ${difficulty}
+
+CRITICAL: Respond with ONLY raw JSON in this exact format and nothing else:
+{
+  "questions": [
+    {
+      "id": "q1",
+      "question": "Question text",
+      "options": ["A", "B", "C", "D"],
+      "correctIndex": 0,
+      "difficulty": "easy|medium|hard",
+      "explanation": "Why the correct answer is correct"
+    }
+  ]
+}`;
+
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = response.text();
+
+    // Remove markdown code fences if present
+    let clean = text.trim();
+    if (clean.startsWith('```json')) {
+      clean = clean.replace(/^```json\n/, '').replace(/\n```$/, '');
+    } else if (clean.startsWith('```')) {
+      clean = clean.replace(/^```\n/, '').replace(/\n```$/, '');
+    }
+
+    const parsed = JSON.parse(clean);
+    // Basic sanity checks
+    if (!parsed.questions || !Array.isArray(parsed.questions)) {
+      throw new Error("Invalid quiz format from AI");
+    }
+    return parsed as GeneratedQuiz;
+  } catch (error) {
+    console.error("Quiz generation error:", error);
+    throw new Error("Failed to generate quiz: " + (error as Error).message);
   }
 }
